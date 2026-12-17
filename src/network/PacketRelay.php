@@ -33,6 +33,7 @@ use aquarelay\network\handler\upstream\AbstractUpstreamPacketHandler;
 use aquarelay\network\protocol\EntityIdRewriter;
 use aquarelay\network\protocol\RewriteData;
 use aquarelay\server\BackendServer;
+use pmmp\encoding\Byte;
 use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
 use pmmp\encoding\DataDecodeException;
@@ -43,8 +44,13 @@ use pocketmine\network\mcpe\protocol\PacketHandlerDefaultImplTrait;
 use pocketmine\network\mcpe\protocol\PacketPool;
 use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
 use pocketmine\network\mcpe\protocol\ServerboundPacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerOpenPacket;
 use function is_subclass_of;
+use function max;
 use function str_starts_with;
+use function substr;
+use const PHP_INT_MAX;
 
 /**
  * Passes packets through a handler. Decoding is expensive, so only packets somebody is interested in get decoded, all
@@ -105,7 +111,14 @@ final class PacketRelay
 				return null;
 			}
 
-			return ($modified && $decoded !== null) ? self::encode($decoded, $protocolId) : $buffer;
+			if ($modified && $decoded !== null) {
+				$buffer = self::encode($decoded, $protocolId);
+			}
+			if ($rewriteData !== null && ($id === VirtualContainerOpenPacket::NETWORK_ID || $id === VirtualContainerClosePacket::NETWORK_ID)) {
+				return self::rewriteVirtualSession($buffer, $id, $rewriteData);
+			}
+
+			return $buffer;
 		}
 
 		if ($needsRewrite && !$needsHandler && $decoded === null && $handler->shouldForwardUnhandled()) {
@@ -147,6 +160,35 @@ final class PacketRelay
 		}
 
 		return $modified ? self::encode($packet, $protocolId) : $buffer;
+	}
+
+	private static function rewriteVirtualSession(string $buffer, int $packetId, RewriteData $data) : ?string
+	{
+		$open = $packetId === VirtualContainerOpenPacket::NETWORK_ID;
+		try {
+			$in = new ByteBufferReader($buffer);
+			VarInt::readUnsignedInt($in);
+			if ($open) {
+				Byte::readUnsigned($in);
+			}
+			$start = $in->getOffset();
+			$id = VarInt::readUnsignedLong($in);
+		} catch (DataDecodeException $e) {
+			throw PacketDecodeException::wrap($e, 'Invalid virtual container session');
+		}
+
+		$offset = $data->virtualSessionOffset;
+		if ($id <= 0 || $id > PHP_INT_MAX - $offset) {
+			return null;
+		}
+		$clientId = $offset + $id;
+		if ($open) {
+			$data->lastVirtualSessionId = max($data->lastVirtualSessionId, $clientId);
+		} elseif ($clientId > $data->lastVirtualSessionId) {
+			return null;
+		}
+
+		return $offset === 0 ? $buffer : substr($buffer, 0, $start) . VarInt::packUnsignedLong($clientId) . substr($buffer, $in->getOffset());
 	}
 
 	/**
@@ -250,6 +292,7 @@ final class PacketRelay
 			for ($id = 0; $id <= DataPacket::PID_MASK; ++$id) {
 				$rule = match (true) {
 					isset($handledIds[$id]), $toBackend && !self::isServerbound($id) => BatchFilter::STOP,
+					$id === VirtualContainerOpenPacket::NETWORK_ID, $id === VirtualContainerClosePacket::NETWORK_ID => BatchFilter::STOP,
 					!$needsRewrite, !EntityIdRewriter::canRewrite($id) => BatchFilter::PASS,
 					EntityIdRewriter::startsWithRuntimeId($id) => BatchFilter::CHECK_RUNTIME_ID,
 					$id === PlayerAuthInputPacket::NETWORK_ID => BatchFilter::CHECK_RAW,

@@ -163,6 +163,9 @@ class Player implements CommandSender, PermissionHolder
 
 	public function setDownstream(BackendClient $client) : void
 	{
+		if ($client !== $this->downstreamConnection) {
+			$this->rewriteData->virtualSessionOffset = $this->rewriteData->lastVirtualSessionId;
+		}
 		$this->downstreamConnection = $client;
 	}
 
@@ -372,7 +375,7 @@ class Player implements CommandSender, PermissionHolder
 	public function activateConnection(BackendConnection $connection) : void
 	{
 		$old = $this->downstreamConnection;
-		$this->downstreamConnection = $connection;
+		$this->setDownstream($connection);
 		if ($this->pendingConnection === $connection) {
 			++$this->pendingAttemptToken;
 			$this->pendingConnection = null;

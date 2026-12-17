@@ -58,6 +58,10 @@ class RewriteData
 
 	public bool $postTransferSpawnInitialized = false;
 
+	public int $virtualSessionOffset = 0;
+
+	public int $lastVirtualSessionId = 0;
+
 	public function needsRuntimeRewrite() : bool
 	{
 		return $this->entityId !== 0 && $this->originalEntityId !== 0 && $this->entityId !== $this->originalEntityId;

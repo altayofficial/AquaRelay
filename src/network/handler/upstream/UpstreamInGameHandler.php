@@ -32,6 +32,9 @@ use pocketmine\network\mcpe\protocol\PlayerActionPacket;
 use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
 use pocketmine\network\mcpe\protocol\TextPacket;
 use pocketmine\network\mcpe\protocol\types\PlayerAction;
+use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause;
+use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseRequestKind;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
 use function array_shift;
 use function count;
 use function explode;
@@ -102,6 +105,36 @@ class UpstreamInGameHandler extends AbstractUpstreamPacketHandler
 
 			$commandMap->dispatch($player, $commandName . (count($args) > 0 ? " " : "") . implode(" ", $args));
 		}
+
+		return true;
+	}
+
+	public function handleVirtualContainerClose(VirtualContainerClosePacket $packet) : bool
+	{
+		$player = $this->session->getPlayer();
+		if ($player === null || $packet->getKind() !== VirtualContainerCloseRequestKind::CLOSED) {
+			return true;
+		}
+		$data = $player->getRewriteData();
+		$id = $packet->getSessionId();
+		if ($id <= 0 || $id > $data->lastVirtualSessionId) {
+			return true;
+		}
+		if ($player->getDownstream() === null || $id <= $data->virtualSessionOffset) {
+			$confirm = VirtualContainerClosePacket::create($id, VirtualContainerCloseRequestKind::CONFIRMED, VirtualContainerCloseCause::UNKNOWN);
+			$confirm->senderSubId = $packet->recipientSubId;
+			$confirm->recipientSubId = $packet->senderSubId;
+			$this->session->sendDataPacket($confirm);
+
+			return true;
+		}
+		if ($data->virtualSessionOffset === 0) {
+			return false;
+		}
+		$close = VirtualContainerClosePacket::create($id - $data->virtualSessionOffset, $packet->getKind(), $packet->getCause());
+		$close->senderSubId = $packet->senderSubId;
+		$close->recipientSubId = $packet->recipientSubId;
+		$player->sendToBackend($close);
 
 		return true;
 	}
